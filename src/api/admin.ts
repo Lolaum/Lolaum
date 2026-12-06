@@ -7,7 +7,7 @@ import { logAdminError } from "@/lib/admin-error-log";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getEffectiveStart } from "@/lib/current-challenge";
 import { declarationQuestions } from "@/lib/declarationQuestions";
-import { formatKoreaDateKey } from "@/lib/korea-date";
+import { formatKoreaDateKey, isValidDateKey } from "@/lib/korea-date";
 import {
   calculateDonationSettlement,
   groupProgressRecords,
@@ -714,6 +714,7 @@ export async function upsertChallengePeriod(input: {
   label: string;
   startDate: string;
   endDate: string;
+  excludedDates?: string[];
   midReviewStartDate?: string;
   midReviewEndDate?: string;
   finalReviewStartDate?: string;
@@ -724,8 +725,30 @@ export async function upsertChallengePeriod(input: {
   if (!user) return { error: error ?? "관리자 권한이 없습니다." };
   if (!input.startDate || !input.endDate)
     return { error: "기간을 입력해주세요." };
+  if (!isValidDateKey(input.startDate) || !isValidDateKey(input.endDate))
+    return { error: "올바른 시작일과 종료일을 입력해주세요." };
   if (input.startDate > input.endDate)
     return { error: "시작일은 종료일보다 빠르거나 같아야 합니다." };
+  if (
+    input.excludedDates !== undefined &&
+    (!Array.isArray(input.excludedDates) ||
+      input.excludedDates.some((date) => !isValidDateKey(date)))
+  ) {
+    return { error: "인증 제외 날짜를 올바른 날짜 형식으로 입력해주세요." };
+  }
+  const excludedDates =
+    input.excludedDates === undefined
+      ? undefined
+      : [...new Set(input.excludedDates)].sort();
+  if (
+    excludedDates?.some(
+      (date) => date < input.startDate || date > input.endDate,
+    )
+  ) {
+    return {
+      error: "인증 제외 날짜는 리추얼 시작일과 종료일 사이여야 합니다.",
+    };
+  }
   if (Boolean(input.midReviewStartDate) !== Boolean(input.midReviewEndDate)) {
     return { error: "중간회고 노출 시작일과 종료일을 모두 입력해주세요." };
   }
@@ -754,6 +777,22 @@ export async function upsertChallengePeriod(input: {
   }
 
   const admin = createAdminClient();
+  // Check migration readiness before changing the currently active period.
+  if (excludedDates !== undefined) {
+    const schema = await admin
+      .from("challenge_periods")
+      .select("excluded_dates")
+      .limit(0);
+    if (schema.error) {
+      if (schema.error.code === "42703" || schema.error.code === "PGRST204") {
+        return {
+          error:
+            "인증 제외 날짜 저장을 위한 데이터베이스 업데이트가 필요합니다.",
+        };
+      }
+      return { error: schema.error.message };
+    }
+  }
   if (input.isActive) {
     const inactive = await admin
       .from("challenge_periods")
@@ -767,6 +806,7 @@ export async function upsertChallengePeriod(input: {
     start_date: input.startDate,
     end_date: input.endDate,
     is_active: input.isActive,
+    ...(excludedDates !== undefined ? { excluded_dates: excludedDates } : {}),
   };
   const reviewWindowPayload = {
     mid_review_start_date: input.midReviewStartDate || null,
@@ -789,6 +829,7 @@ export async function upsertChallengePeriod(input: {
   revalidatePath("/home");
   revalidatePath("/ritual");
   revalidatePath("/progress");
+  revalidatePath("/recap/2026");
   return { success: true };
 }
 

@@ -80,7 +80,7 @@ export async function getProgressPageData(periodId?: string): Promise<{
       admin
         .from("challenge_periods")
         .select(
-          "id, label, start_date, end_date, mid_review_start_date, mid_review_end_date, final_review_start_date, final_review_end_date",
+          "id, label, start_date, end_date, excluded_dates, mid_review_start_date, mid_review_end_date, final_review_start_date, final_review_end_date",
         )
         .order("start_date", { ascending: false })
         .order("id"),
@@ -112,6 +112,7 @@ export async function getProgressPageData(periodId?: string): Promise<{
     const periodTotalRoutineDays = countRoutineDaysInDateKeyRange(
       period.start_date,
       period.end_date,
+      period.excluded_dates,
     );
     const periodTotalDaysWithBonus = periodTotalRoutineDays + BONUS_SLOTS;
 

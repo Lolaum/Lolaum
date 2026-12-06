@@ -135,8 +135,12 @@ const ROUTINE_CONFIG: Record<
 // ── 유틸 ──────────────────────────────────────────────
 
 /** 활성 기간 [start, end] 내 모든 평일(월~금) 수 (기간 만점 산정용) */
-function countWeekdaysInRange(startDate: string, endDate: string): number {
-  return countRoutineDaysInDateKeyRange(startDate, endDate);
+function countWeekdaysInRange(
+  startDate: string,
+  endDate: string,
+  excludedDates?: string[],
+): number {
+  return countRoutineDaysInDateKeyRange(startDate, endDate, excludedDates);
 }
 
 function getAccountingUpperDate(endDate: string): string {
@@ -201,7 +205,7 @@ async function getBestCompletionRate(
     admin
       .from("challenge_periods")
       .select(
-        "id, start_date, end_date, mid_review_start_date, mid_review_end_date, final_review_start_date, final_review_end_date",
+        "id, start_date, end_date, excluded_dates, mid_review_start_date, mid_review_end_date, final_review_start_date, final_review_end_date",
       )
       .in("id", periodIds),
     admin
@@ -267,7 +271,9 @@ async function getBestCompletionRate(
     declarationsRes.data ?? [],
   );
   const midReviewsByChallenge = groupSubmissionsByChallenge(midRes.data ?? []);
-  const finalReviewsByChallenge = groupSubmissionsByChallenge(finalRes.data ?? []);
+  const finalReviewsByChallenge = groupSubmissionsByChallenge(
+    finalRes.data ?? [],
+  );
 
   let bestRate = 0;
   for (const challenge of challenges) {
@@ -285,9 +291,14 @@ async function getBestCompletionRate(
       registeredTypes,
       rangeStart: effectiveStart,
       rangeEnd,
+      excludedDates: period.excluded_dates,
     });
     const totalDays =
-      countRoutineDaysInDateKeyRange(effectiveStart, period.end_date) + 3;
+      countRoutineDaysInDateKeyRange(
+        effectiveStart,
+        period.end_date,
+        period.excluded_dates,
+      ) + 3;
     const { hasDeclaration, hasMidReview, hasFinalReview } =
       getSubmissionCompletion({
         period,
@@ -325,6 +336,7 @@ function calcCompletionAccounting(
   registeredTypes: Set<string>,
   periodStart: string,
   periodEnd: string,
+  excludedDates?: string[],
 ): { completedDays: number } {
   const upperDate = getAccountingUpperDate(periodEnd);
   return calculateWeeklyRoutineProgress({
@@ -332,6 +344,7 @@ function calcCompletionAccounting(
     registeredTypes,
     rangeStart: periodStart,
     rangeEnd: upperDate,
+    excludedDates,
   });
 }
 
@@ -444,6 +457,7 @@ export async function getRitualPageData(challengerSlug?: string): Promise<{
   const totalRoutineDays = countWeekdaysInRange(
     effectiveStart,
     period.end_date,
+    period.excluded_dates,
   );
   const totalDays = totalRoutineDays + 3;
 
@@ -551,6 +565,7 @@ export async function getRitualPageData(challengerSlug?: string): Promise<{
     registeredTypes,
     effectiveStart,
     period.end_date,
+    period.excluded_dates,
   );
   const { hasDeclaration, hasMidReview, hasFinalReview } =
     getSubmissionCompletion({
@@ -975,6 +990,7 @@ export async function getHomeStats(): Promise<{
   const totalRoutineDays = countWeekdaysInRange(
     effectiveStart,
     period.end_date,
+    period.excluded_dates,
   );
   const totalDays = totalRoutineDays + 3;
 
@@ -1137,6 +1153,7 @@ export async function getHomeStats(): Promise<{
     registeredTypes,
     effectiveStart,
     period.end_date,
+    period.excluded_dates,
   );
   const { declaredTypes, hasDeclaration, hasMidReview, hasFinalReview } =
     getSubmissionCompletion({
@@ -1272,6 +1289,7 @@ export async function getCompletionRate(): Promise<{
   const totalRoutineDays = countWeekdaysInRange(
     effectiveStart,
     period.end_date,
+    period.excluded_dates,
   );
   const totalDays = totalRoutineDays + 3;
 
@@ -1329,6 +1347,7 @@ export async function getCompletionRate(): Promise<{
     registeredTypes,
     effectiveStart,
     period.end_date,
+    period.excluded_dates,
   );
   const { hasDeclaration, hasMidReview, hasFinalReview } =
     getSubmissionCompletion({

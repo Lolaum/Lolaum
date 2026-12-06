@@ -74,11 +74,13 @@ export function calculateDonationSettlement(input: {
   const totalRoutineDays = countRoutineDaysInDateKeyRange(
     input.rangeStart,
     periodEnd,
+    input.period.excluded_dates,
   );
   const { completedDays, weekdayMissed } = calculateWeeklyRoutineProgress({
     ...input,
     rangeEnd,
     today,
+    excludedDates: input.period.excluded_dates,
   });
   const completedBonusSlots =
     Number(hasDeclaration) + Number(hasMidReview) + Number(hasFinalReview);

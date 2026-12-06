@@ -12,6 +12,7 @@ export const getActivePeriod = cache(async (): Promise<{
     id: string;
     start_date: string;
     end_date: string;
+    excluded_dates: string[];
     mid_review_start_date: string | null;
     mid_review_end_date: string | null;
     final_review_start_date: string | null;

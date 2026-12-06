@@ -36,6 +36,7 @@ export function calculateWeeklyRoutineProgress(input: {
   rangeStart: string;
   rangeEnd: string;
   today?: string;
+  excludedDates?: readonly string[];
 }): WeeklyRoutineProgressResult {
   if (input.registeredTypes.size === 0 || input.rangeEnd < input.rangeStart) {
     return { completedDays: 0, weekdayMissed: 0 };
@@ -57,7 +58,11 @@ export function calculateWeeklyRoutineProgress(input: {
     if (!weekData.has(wk)) {
       weekData.set(wk, { weekdays: [], weekends: [] });
     }
-    if (dow === 0 || dow === 6 || isExcludedRoutineDate(dateStr)) {
+    if (
+      dow === 0 ||
+      dow === 6 ||
+      isExcludedRoutineDate(dateStr, input.excludedDates)
+    ) {
       weekData.get(wk)!.weekends.push(dateStr);
     } else {
       weekData.get(wk)!.weekdays.push(dateStr);

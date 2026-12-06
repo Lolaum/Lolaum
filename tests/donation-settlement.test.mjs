@@ -804,3 +804,21 @@ test('authentication and admin authorization run before data queries', async () 
   const member = api({ user: { id: 'user', email: 'user@example.test' } });
   assert.ok((await member.getProgressPageData()).data);
 });
+
+test('custom excluded dates propagate consistently to home, completion, progress and admin settlement', async () => {
+  const tables = fixtures();
+  tables.challenge_periods.find(p => p.id === 'current').excluded_dates = ['2026-11-09', '2026-11-10'];
+  tables.challenge_periods.find(p => p.id === 'past').excluded_dates = ['2026-08-21'];
+  const app = api({ tables });
+  const progress = (await app.getProgressPageData()).data;
+  assert.equal(progress.totalDays, 16);
+  assert.equal(progress.me.totalRoutineDays, 13);
+  assert.equal(progress.me.weekdayMissed, 2);
+  const admin = (await app.getAdminDashboardData()).data;
+  assertSameSettlement(admin.donationExportRows.find(r => r.periodId === 'current'), progress.me);
+  assertCompletionMatches((await app.getCompletionRate()).data, progress.me);
+  assertCompletionMatches((await app.getHomeStats()).completion, progress.me);
+  const past = (await app.getProgressPageData('past')).data;
+  assert.equal(past.totalDays, 17);
+  assertSameSettlement(admin.donationExportRows.find(r => r.periodId === 'past'), past.me);
+});
