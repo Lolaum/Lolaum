@@ -18,7 +18,10 @@ import type {
   FinanceRecordData,
 } from "@/types/supabase";
 import type { ChallengerSummary } from "@/api/user";
-import { isAllRoutinesCovered } from "@/lib/declarations";
+import {
+  getSubmissionCompletion,
+  groupSubmissionsByChallenge,
+} from "@/lib/submission-windows";
 import { getProfileRitualStart } from "@/lib/profile-ritual-start";
 import { calculateWeeklyRoutineProgress } from "@/lib/weekly-routine-progress";
 import { getEngagementPoints } from "@/lib/engagement-points";
@@ -197,7 +200,9 @@ async function getBestCompletionRate(
   ] = await Promise.all([
     admin
       .from("challenge_periods")
-      .select("id, start_date, end_date")
+      .select(
+        "id, start_date, end_date, mid_review_start_date, mid_review_end_date, final_review_start_date, final_review_end_date",
+      )
       .in("id", periodIds),
     admin
       .from("challenge_registrations")
@@ -211,17 +216,17 @@ async function getBestCompletionRate(
       .in("challenge_id", challengeIds),
     admin
       .from("declarations")
-      .select("challenge_id, routine_type")
+      .select("challenge_id, routine_type, created_at")
       .eq("user_id", userId)
       .in("challenge_id", challengeIds),
     admin
       .from("mid_reviews")
-      .select("challenge_id")
+      .select("challenge_id, created_at")
       .eq("user_id", userId)
       .in("challenge_id", challengeIds),
     admin
       .from("final_reviews")
-      .select("challenge_id")
+      .select("challenge_id, created_at")
       .eq("user_id", userId)
       .in("challenge_id", challengeIds),
   ]);
@@ -258,19 +263,11 @@ async function getBestCompletionRate(
     recordsByChallenge.set(record.challenge_id, dateMap);
   }
 
-  const declarationsByChallenge = new Map<string, { routine_type: string }[]>();
-  for (const declaration of declarationsRes.data ?? []) {
-    const declarations =
-      declarationsByChallenge.get(declaration.challenge_id) ?? [];
-    declarations.push({ routine_type: declaration.routine_type });
-    declarationsByChallenge.set(declaration.challenge_id, declarations);
-  }
-  const midReviewedChallenges = new Set(
-    (midRes.data ?? []).map((review) => review.challenge_id),
+  const declarationsByChallenge = groupSubmissionsByChallenge(
+    declarationsRes.data ?? [],
   );
-  const finalReviewedChallenges = new Set(
-    (finalRes.data ?? []).map((review) => review.challenge_id),
-  );
+  const midReviewsByChallenge = groupSubmissionsByChallenge(midRes.data ?? []);
+  const finalReviewsByChallenge = groupSubmissionsByChallenge(finalRes.data ?? []);
 
   let bestRate = 0;
   for (const challenge of challenges) {
@@ -291,16 +288,19 @@ async function getBestCompletionRate(
     });
     const totalDays =
       countRoutineDaysInDateKeyRange(effectiveStart, period.end_date) + 3;
+    const { hasDeclaration, hasMidReview, hasFinalReview } =
+      getSubmissionCompletion({
+        period,
+        registeredTypes,
+        declarations: declarationsByChallenge.get(challenge.id) ?? [],
+        midReviews: midReviewsByChallenge.get(challenge.id) ?? [],
+        finalReviews: finalReviewsByChallenge.get(challenge.id) ?? [],
+      });
     const totalAchieved =
       completedDays +
-      (isAllRoutinesCovered(
-        registeredTypes,
-        declarationsByChallenge.get(challenge.id),
-      )
-        ? 1
-        : 0) +
-      (midReviewedChallenges.has(challenge.id) ? 1 : 0) +
-      (finalReviewedChallenges.has(challenge.id) ? 1 : 0);
+      (hasDeclaration ? 1 : 0) +
+      (hasMidReview ? 1 : 0) +
+      (hasFinalReview ? 1 : 0);
     const rate =
       totalDays > 0 ? Math.round((totalAchieved / totalDays) * 100) : 0;
     bestRate = Math.max(bestRate, rate);
@@ -484,17 +484,17 @@ export async function getRitualPageData(challengerSlug?: string): Promise<{
       .eq("challenge_id", viewedChallenge.id),
     admin
       .from("declarations")
-      .select("routine_type")
+      .select("routine_type, created_at")
       .eq("user_id", viewedUserId)
       .eq("challenge_id", viewedChallenge.id),
     admin
       .from("mid_reviews")
-      .select("id")
+      .select("created_at")
       .eq("user_id", viewedUserId)
       .eq("challenge_id", viewedChallenge.id),
     admin
       .from("final_reviews")
-      .select("id")
+      .select("created_at")
       .eq("user_id", viewedUserId)
       .eq("challenge_id", viewedChallenge.id),
     getEngagementPoints(admin, viewedUserId, period.id, period.start_date),
@@ -540,8 +540,7 @@ export async function getRitualPageData(challengerSlug?: string): Promise<{
     });
 
   // completion stats (활성 기간 기반)
-  // 선언은 "신청한 모든 리추얼에 대해 작성"되어야 +1
-  // 중간 회고는 유저당 1개라도 작성했으면 +1
+  // 선언은 신청한 모든 리추얼에, 회고는 유저당 1개라도 제출 기간 내 작성해야 +1
   const registeredTypes = new Set(registrations.map((r) => r.routine_type));
   const fullyCompleteDateMap = new Map<string, Set<string>>();
   for (const date of fullyCompleteDates) {
@@ -553,12 +552,14 @@ export async function getRitualPageData(challengerSlug?: string): Promise<{
     effectiveStart,
     period.end_date,
   );
-  const hasDeclaration = isAllRoutinesCovered(
-    registeredTypes,
-    declarationsRes.data,
-  );
-  const hasMidReview = (midReviewsRes.data ?? []).length > 0;
-  const hasFinalReview = (finalReviewsRes.data ?? []).length > 0;
+  const { hasDeclaration, hasMidReview, hasFinalReview } =
+    getSubmissionCompletion({
+      period,
+      registeredTypes,
+      declarations: declarationsRes.data ?? [],
+      midReviews: midReviewsRes.data ?? [],
+      finalReviews: finalReviewsRes.data ?? [],
+    });
   const totalAchieved =
     completedDays +
     (hasDeclaration ? 1 : 0) +
@@ -1008,17 +1009,17 @@ export async function getHomeStats(): Promise<{
       .order("registered_at", { ascending: true }),
     supabase
       .from("declarations")
-      .select("routine_type")
+      .select("routine_type, created_at")
       .eq("user_id", user.id)
       .eq("challenge_id", challengeId),
     supabase
       .from("mid_reviews")
-      .select("id")
+      .select("created_at")
       .eq("user_id", user.id)
       .eq("challenge_id", challengeId),
     supabase
       .from("final_reviews")
-      .select("id")
+      .select("created_at")
       .eq("user_id", user.id)
       .eq("challenge_id", challengeId),
     supabase
@@ -1137,12 +1138,14 @@ export async function getHomeStats(): Promise<{
     effectiveStart,
     period.end_date,
   );
-  const hasDeclaration = isAllRoutinesCovered(
-    registeredTypes,
-    declarationsRes.data,
-  );
-  const hasMidReview = (midReviewsRes.data ?? []).length > 0;
-  const hasFinalReview = (finalReviewsRes.data ?? []).length > 0;
+  const { declaredTypes, hasDeclaration, hasMidReview, hasFinalReview } =
+    getSubmissionCompletion({
+      period,
+      registeredTypes,
+      declarations: declarationsRes.data ?? [],
+      midReviews: midReviewsRes.data ?? [],
+      finalReviews: finalReviewsRes.data ?? [],
+    });
   const totalAchieved =
     completedDays +
     (hasDeclaration ? 1 : 0) +
@@ -1191,12 +1194,9 @@ export async function getHomeStats(): Promise<{
       routineDateSets.set(r.routine_type, new Set());
     routineDateSets.get(r.routine_type)!.add(r.record_date);
   }
-  const declaredTypes = new Set(
-    (declarationsRes.data ?? []).map((r) => r.routine_type),
-  );
-  // 중간 회고는 유저당 1개라도 있으면 등록한 모든 리추얼에 +1
-  const midReviewBonus = (midReviewsRes.data ?? []).length > 0 ? 1 : 0;
-  const finalReviewBonus = (finalReviewsRes.data ?? []).length > 0 ? 1 : 0;
+  // 기간 내 작성한 회고는 등록한 모든 리추얼에 +1
+  const midReviewBonus = hasMidReview ? 1 : 0;
+  const finalReviewBonus = hasFinalReview ? 1 : 0;
 
   for (const rt of registeredTypes) {
     const days = routineDateSets.get(rt)?.size ?? 0;
@@ -1300,17 +1300,17 @@ export async function getCompletionRate(): Promise<{
       .eq("challenge_id", challengeId),
     supabase
       .from("declarations")
-      .select("routine_type")
+      .select("routine_type, created_at")
       .eq("user_id", user.id)
       .eq("challenge_id", challengeId),
     supabase
       .from("mid_reviews")
-      .select("id")
+      .select("created_at")
       .eq("user_id", user.id)
       .eq("challenge_id", challengeId),
     supabase
       .from("final_reviews")
-      .select("id")
+      .select("created_at")
       .eq("user_id", user.id)
       .eq("challenge_id", challengeId),
   ]);
@@ -1330,12 +1330,14 @@ export async function getCompletionRate(): Promise<{
     effectiveStart,
     period.end_date,
   );
-  const hasDeclaration = isAllRoutinesCovered(
-    registeredTypes,
-    declarationsRes.data,
-  );
-  const hasMidReview = (midReviewsRes.data ?? []).length > 0;
-  const hasFinalReview = (finalReviewsRes.data ?? []).length > 0;
+  const { hasDeclaration, hasMidReview, hasFinalReview } =
+    getSubmissionCompletion({
+      period,
+      registeredTypes,
+      declarations: declarationsRes.data ?? [],
+      midReviews: midReviewsRes.data ?? [],
+      finalReviews: finalReviewsRes.data ?? [],
+    });
 
   const totalAchieved =
     completedDays +

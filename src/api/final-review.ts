@@ -2,6 +2,8 @@
 
 import { createClient, getCurrentUser } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { formatKoreaDateKey } from "@/lib/korea-date";
+import { getSubmissionWindows } from "@/lib/submission-windows";
 import {
   getCurrentChallengeId,
   getActivePeriod,
@@ -21,7 +23,10 @@ import type {
   RecordingRecordData,
   RoutineTypeDB,
 } from "@/types/supabase";
-import { ROUTINE_TYPE_LABEL, normalizeRecordingEntries } from "@/types/supabase";
+import {
+  ROUTINE_TYPE_LABEL,
+  normalizeRecordingEntries,
+} from "@/types/supabase";
 import {
   getCleanupMetricLabel,
   getCleanupMetricUnit,
@@ -37,7 +42,11 @@ interface FinalReviewRow {
   adjustment_note: string;
   feedback: string;
   created_at: string;
-  profiles: { name: string; emoji: string | null; avatar_url: string | null } | null;
+  profiles: {
+    name: string;
+    emoji: string | null;
+    avatar_url: string | null;
+  } | null;
 }
 
 function toFinalReview(row: FinalReviewRow): FinalReview {
@@ -134,7 +143,10 @@ function getRoutineSummary(input: {
         routineType,
         label,
         metrics: [
-          { label: "이번 달 학습일", value: `${uniqueDateCount(records.map((r) => r.record_date))}` },
+          {
+            label: "이번 달 학습일",
+            value: `${uniqueDateCount(records.map((r) => r.record_date))}`,
+          },
           { label: "공부한 표현", value: `${totalExpressions}` },
         ],
       };
@@ -150,14 +162,19 @@ function getRoutineSummary(input: {
         routineType,
         label,
         metrics: [
-          { label: "기록한 날", value: `${uniqueDateCount(records.map((r) => r.record_date))}` },
+          {
+            label: "기록한 날",
+            value: `${uniqueDateCount(records.map((r) => r.record_date))}`,
+          },
           { label: "평균 수면", value: `${avgSleep}h` },
         ],
       };
     }
     case "reading":
     case "english_book": {
-      const routineBooks = books.filter((book) => book.routine_type === routineType);
+      const routineBooks = books.filter(
+        (book) => book.routine_type === routineType,
+      );
       const completedBooks = routineBooks.filter((book) => book.is_completed);
       const pagesOrPercent = records.reduce((sum, record) => {
         const data = record.record_data as ReadingRecordData;
@@ -201,7 +218,10 @@ function getRoutineSummary(input: {
         routineType,
         label,
         metrics: [
-          { label: "기록한 날", value: `${uniqueDateCount(records.map((r) => r.record_date))}` },
+          {
+            label: "기록한 날",
+            value: `${uniqueDateCount(records.map((r) => r.record_date))}`,
+          },
           { label: "글 작성", value: `${writeCount}` },
           { label: "글 읽기 대체", value: `${readCount}` },
           { label: "작성 시간", value: `${totalMinutes}분` },
@@ -228,7 +248,10 @@ function getRoutineSummary(input: {
         routineType,
         label,
         metrics: [
-          { label: "기록한 날", value: `${uniqueDateCount(records.map((r) => r.record_date))}` },
+          {
+            label: "기록한 날",
+            value: `${uniqueDateCount(records.map((r) => r.record_date))}`,
+          },
           { label: "총 소비", value: formatWon(totalExpense) },
           { label: "필요소비", value: formatWon(necessary) },
           { label: "감정소비", value: formatWon(emotional) },
@@ -269,7 +292,10 @@ function getRoutineSummary(input: {
         routineType,
         label,
         metrics: [
-          { label: "기록한 날", value: `${uniqueDateCount(records.map((r) => r.record_date))}` },
+          {
+            label: "기록한 날",
+            value: `${uniqueDateCount(records.map((r) => r.record_date))}`,
+          },
           ...metricRows,
         ],
       };
@@ -337,7 +363,8 @@ export async function getMyFinalReviewRoutineSummaries(): Promise<{
         .eq("challenge_id", challengeId),
     ]);
 
-    if (registrationsRes.error) return { error: registrationsRes.error.message };
+    if (registrationsRes.error)
+      return { error: registrationsRes.error.message };
     if (recordsRes.error) return { error: recordsRes.error.message };
     if (booksRes.error) return { error: booksRes.error.message };
 
@@ -359,7 +386,9 @@ export async function getMyFinalReviewRoutineSummaries(): Promise<{
     ).map((routineType) =>
       getRoutineSummary({
         routineType,
-        records: records.filter((record) => record.routine_type === routineType),
+        records: records.filter(
+          (record) => record.routine_type === routineType,
+        ),
         books,
       }),
     );
@@ -382,7 +411,8 @@ export async function getAllFinalReviews(): Promise<{
     if (!user) return { error: "인증이 필요합니다." };
 
     const challengeIds = await getCurrentPeriodChallengeIds();
-    if (challengeIds.length === 0) return { error: "챌린지를 찾을 수 없습니다." };
+    if (challengeIds.length === 0)
+      return { error: "챌린지를 찾을 수 없습니다." };
 
     const admin = createAdminClient();
     const { data, error } = await admin
@@ -437,11 +467,17 @@ export async function createFinalReview(input: {
   feedback: string;
 }): Promise<{ error?: string }> {
   try {
-    const [{ challengeId, error: cError }, user] = await Promise.all([
-      getCurrentChallengeId(),
-      getCurrentUser(),
-    ]);
+    const user = await getCurrentUser();
     if (!user) return { error: "인증이 필요합니다." };
+    const { period, error: periodError } = await getActivePeriod();
+    if (!period)
+      return { error: periodError ?? "활성 챌린지 기간이 없습니다." };
+    const window = getSubmissionWindows(period).finalReview;
+    const today = formatKoreaDateKey();
+    // Admin may allow the review after routine certifications have ended.
+    const { challengeId, error: cError } = await getCurrentChallengeId({
+      allowEnded: today >= window.startDate && today <= window.endDate,
+    });
     if (!challengeId) return { error: cError ?? "챌린지를 찾을 수 없습니다." };
 
     const supabase = await createClient();
