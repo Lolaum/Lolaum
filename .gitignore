@@ -53,6 +53,7 @@ page-map.html
 !/database/migrations/
 /database/migrations/*
 !/database/migrations/20261206_add_ritual_excluded_dates.sql
+!/database/migrations/20261206_restrict_dec24_certification_to_mara.sql
 /.claude/
 /.omx/
 /.github/
