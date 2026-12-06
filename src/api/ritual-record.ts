@@ -10,6 +10,7 @@ import {
 import { getCurrentKoreaWeekRange } from "@/lib/current-week";
 import { normalizeRecordDataImages } from "@/lib/record-data-images";
 import { validateMorningPhotos } from "@/lib/morning";
+import { getRitualCertificationDateError } from "@/lib/ritual-certification-access";
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
   insertRecordingReadNotifications,
@@ -397,6 +398,9 @@ export async function createRitualRecord(input: {
     return { error: "인증이 필요합니다." };
   }
 
+  const dateError = getRitualCertificationDateError(user.id, input.recordDate);
+  if (dateError) return { error: dateError };
+
   const supabase = await createClient();
   if (input.routineType === "morning") {
     const photoError = await validateMorningCertification({
@@ -481,6 +485,11 @@ export async function createRitualRecordAuto(input: {
   recordDate: string;
   recordData: Json;
 }): Promise<{ data?: RitualRecord; error?: string }> {
+  const user = await getCurrentUser();
+  if (!user) return { error: "인증이 필요합니다." };
+  const dateError = getRitualCertificationDateError(user.id, input.recordDate);
+  if (dateError) return { error: dateError };
+
   const { challengeId, error: challengeError } = await getCurrentChallengeId();
 
   if (!challengeId) {
@@ -516,6 +525,9 @@ export async function updateRitualRecord(
 
   if (fetchErr) return { error: fetchErr.message };
   if (!target) return { error: "기록을 찾을 수 없습니다." };
+
+  const dateError = getRitualCertificationDateError(user.id, target.record_date);
+  if (dateError) return { error: dateError };
 
   if (target.routine_type === "morning") {
     const previous = getRecordDataObject(target.record_data as Json);

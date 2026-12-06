@@ -1,5 +1,7 @@
 -- Lolaum admin feature support tables.
 -- Run in Supabase SQL editor with a service/admin role before using persistence-heavy admin functions.
+-- Also apply database/migrations/20261206_add_ritual_excluded_dates.sql
+-- before using certification exclusion dates in the period manager.
 
 alter table public.challenge_periods
   add column if not exists mid_review_start_date date,

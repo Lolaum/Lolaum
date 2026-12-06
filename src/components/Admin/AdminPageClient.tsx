@@ -10,6 +10,11 @@ import {
   CardContent,
   Chip,
   Container,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
   Divider,
   FormControlLabel,
   Stack,
@@ -43,6 +48,11 @@ import {
   type AdminExportRow,
 } from "@/api/admin";
 import { DEFAULT_MORNING_MEET_URL } from "@/constants/morning";
+import { getRoutineExcludedDates } from "@/lib/korea-date";
+import {
+  expandExcludedDateRange,
+  groupExcludedDates,
+} from "@/lib/ritual-exclusions";
 
 type Initial = Awaited<ReturnType<typeof getAdminDashboardData>>;
 type ExportKind = "donation" | "declaration" | "midReview" | "finalReview";
@@ -594,6 +604,10 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
     initial.data,
   );
   const [error, setError] = useState(initial.error ?? "");
+  const [periodSaveResult, setPeriodSaveResult] = useState<{
+    title: string;
+    message: string;
+  } | null>(null);
   const [tab, setTab] = useState(0);
   const [isPending, startTransition] = useTransition();
   const [period, setPeriod] = useState({
@@ -601,11 +615,16 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
     label: "",
     startDate: "",
     endDate: "",
+    excludedDates: [] as string[],
     midReviewStartDate: "",
     midReviewEndDate: "",
     finalReviewStartDate: "",
     finalReviewEndDate: "",
     isActive: true,
+  });
+  const [excludedRange, setExcludedRange] = useState({
+    startDate: "",
+    endDate: "",
   });
   const [reasonByUser, setReasonByUser] = useState<Record<string, string>>({});
   const [question, setQuestion] = useState<EditableReviewQuestion>(
@@ -629,6 +648,62 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
       const next = await getAdminDashboardData();
       setData(next.data);
       setError(next.error ?? "");
+    });
+
+  const handleSavePeriod = () =>
+    startTransition(async () => {
+      const action = period.id ? "수정" : "저장";
+      const showFailure = (message: string) => {
+        setError(message);
+        setPeriodSaveResult({ title: `기간 ${action} 실패`, message });
+      };
+      setError("");
+      setPeriodSaveResult(null);
+
+      const result = expandExcludedDateRange(excludedRange, period);
+      if (result.error) {
+        showFailure(result.error);
+        return;
+      }
+      const draft = {
+        ...period,
+        excludedDates: [
+          ...new Set([...period.excludedDates, ...result.dates]),
+        ].sort(),
+      };
+      try {
+        const res = await upsertChallengePeriod(draft);
+        if (res.error) {
+          showFailure(res.error);
+          return;
+        }
+      } catch {
+        showFailure(
+          `기간 ${action} 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.`,
+        );
+        return;
+      }
+
+      setPeriod(draft);
+      setExcludedRange({ startDate: "", endDate: "" });
+      const success = {
+        title: `기간 ${action} 완료`,
+        message: `리추얼 기간이 ${action}되었습니다.`,
+      };
+      setPeriodSaveResult(success);
+
+      // A failed refresh must not hide the result or misreport a successful save.
+      try {
+        const next = await getAdminDashboardData();
+        if (next.error || !next.data)
+          throw new Error("Period list refresh failed");
+        setData(next.data);
+      } catch {
+        setPeriodSaveResult({
+          ...success,
+          message: `${success.message}\n목록을 새로 불러오지 못했습니다. 화면을 새로고침해주세요.`,
+        });
+      }
     });
 
   if (!data)
@@ -1002,6 +1077,153 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
                     </Box>
                     <Box
                       sx={{
+                        border: "1px solid #e5e7eb",
+                        borderRadius: 2,
+                        p: 2,
+                      }}
+                    >
+                      <Stack spacing={2}>
+                        <Typography
+                          variant="subtitle2"
+                          sx={{ fontWeight: 800 }}
+                        >
+                          리추얼 인증 제외 기간
+                        </Typography>
+                        <Typography variant="body2" color="text.secondary">
+                          시작일과 종료일을 포함한 기간 전체를 필수 인증 횟수와
+                          미인증 기부금 계산에서 제외합니다. 해당 기간에
+                          인증하면 같은 주의 보충 인증으로 인정됩니다.
+                        </Typography>
+                        <Stack
+                          direction={{ xs: "column", sm: "row" }}
+                          spacing={1}
+                        >
+                          <TextField
+                            type="date"
+                            label="제외 시작일"
+                            value={excludedRange.startDate}
+                            disabled={isPending}
+                            slotProps={{
+                              inputLabel: { shrink: true },
+                              htmlInput: {
+                                min: period.startDate || undefined,
+                                max: period.endDate || undefined,
+                              },
+                            }}
+                            onChange={(e) =>
+                              setExcludedRange({
+                                ...excludedRange,
+                                startDate: e.target.value,
+                              })
+                            }
+                            sx={{ flex: 1 }}
+                          />
+                          <TextField
+                            type="date"
+                            label="제외 종료일"
+                            value={excludedRange.endDate}
+                            disabled={isPending}
+                            slotProps={{
+                              inputLabel: { shrink: true },
+                              htmlInput: {
+                                min:
+                                  excludedRange.startDate > period.startDate
+                                    ? excludedRange.startDate
+                                    : period.startDate || undefined,
+                                max: period.endDate || undefined,
+                              },
+                            }}
+                            onChange={(e) =>
+                              setExcludedRange({
+                                ...excludedRange,
+                                endDate: e.target.value,
+                              })
+                            }
+                            sx={{ flex: 1 }}
+                          />
+                          <Button
+                            variant="outlined"
+                            disabled={
+                              isPending ||
+                              !excludedRange.startDate ||
+                              !excludedRange.endDate ||
+                              !period.startDate ||
+                              !period.endDate
+                            }
+                            onClick={() => {
+                              const result = expandExcludedDateRange(
+                                excludedRange,
+                                period,
+                              );
+                              if (result.error) {
+                                setError(result.error);
+                                return;
+                              }
+                              setPeriod({
+                                ...period,
+                                excludedDates: [
+                                  ...new Set([
+                                    ...period.excludedDates,
+                                    ...result.dates,
+                                  ]),
+                                ].sort(),
+                              });
+                              setExcludedRange({ startDate: "", endDate: "" });
+                              setError("");
+                            }}
+                          >
+                            제외 기간 추가
+                          </Button>
+                        </Stack>
+                        {period.excludedDates.length ? (
+                          <Box
+                            sx={{ display: "flex", flexWrap: "wrap", gap: 1 }}
+                          >
+                            {groupExcludedDates(period.excludedDates).map(
+                              (range) => (
+                                <Chip
+                                  key={range.startDate}
+                                  label={
+                                    range.startDate === range.endDate
+                                      ? range.startDate
+                                      : `${range.startDate} ~ ${range.endDate}`
+                                  }
+                                  disabled={isPending}
+                                  color={
+                                    range.startDate < period.startDate ||
+                                    range.endDate > period.endDate
+                                      ? "error"
+                                      : "default"
+                                  }
+                                  onDelete={() =>
+                                    setPeriod({
+                                      ...period,
+                                      excludedDates:
+                                        period.excludedDates.filter(
+                                          (date) =>
+                                            date < range.startDate ||
+                                            date > range.endDate,
+                                        ),
+                                    })
+                                  }
+                                />
+                              ),
+                            )}
+                          </Box>
+                        ) : (
+                          <Typography variant="body2" color="text.secondary">
+                            추가된 인증 제외 기간이 없습니다.
+                          </Typography>
+                        )}
+                        <Typography variant="caption" color="text.secondary">
+                          하루만 제외하려면 시작일과 종료일을 같게 선택하세요.
+                          겹치거나 이어지는 기간은 하나로 합쳐집니다. 변경
+                          사항은 기간 저장 또는 기간 수정 버튼으로 저장합니다.
+                        </Typography>
+                      </Stack>
+                    </Box>
+                    <Box
+                      sx={{
                         border: "1px solid #d6dbe1",
                         borderRadius: 2,
                         p: 2,
@@ -1099,13 +1321,7 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
                       <Button
                         variant="contained"
                         disabled={isPending}
-                        onClick={() =>
-                          startTransition(async () => {
-                            const res = await upsertChallengePeriod(period);
-                            if (res.error) setError(res.error);
-                            else reload();
-                          })
-                        }
+                        onClick={handleSavePeriod}
                       >
                         {period.id ? "기간 수정" : "기간 저장"}
                       </Button>
@@ -1113,31 +1329,34 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
                         <Button
                           variant="outlined"
                           disabled={isPending}
-                          onClick={() =>
+                          onClick={() => {
+                            setExcludedRange({ startDate: "", endDate: "" });
                             setPeriod({
                               id: undefined,
                               label: "",
                               startDate: "",
                               endDate: "",
+                              excludedDates: [],
                               midReviewStartDate: "",
                               midReviewEndDate: "",
                               finalReviewStartDate: "",
                               finalReviewEndDate: "",
                               isActive: true,
-                            })
-                          }
+                            });
+                          }}
                         >
                           새 기간 입력
                         </Button>
                       )}
                     </Stack>
                     <TableContainer>
-                      <Table size="small">
+                      <Table size="small" sx={{ minWidth: 960 }}>
                         <TableHead>
                           <TableRow>
                             <TableCell>라벨</TableCell>
                             <TableCell>시작</TableCell>
                             <TableCell>종료</TableCell>
+                            <TableCell>인증 제외 기간</TableCell>
                             <TableCell>중간회고 노출</TableCell>
                             <TableCell>최종회고 노출</TableCell>
                             <TableCell>상태</TableCell>
@@ -1150,6 +1369,15 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
                               <TableCell>{p.label ?? "-"}</TableCell>
                               <TableCell>{p.start_date}</TableCell>
                               <TableCell>{p.end_date}</TableCell>
+                              <TableCell sx={{ minWidth: 160 }}>
+                                {groupExcludedDates(getRoutineExcludedDates(p))
+                                  .map((range) =>
+                                    range.startDate === range.endDate
+                                      ? range.startDate
+                                      : `${range.startDate} ~ ${range.endDate}`,
+                                  )
+                                  .join(", ") || "없음"}
+                              </TableCell>
                               <TableCell>
                                 {p.mid_review_start_date &&
                                 p.mid_review_end_date
@@ -1171,12 +1399,18 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
                               <TableCell>
                                 <Button
                                   size="small"
-                                  onClick={() =>
+                                  disabled={isPending}
+                                  onClick={() => {
+                                    setExcludedRange({
+                                      startDate: "",
+                                      endDate: "",
+                                    });
                                     setPeriod({
                                       id: p.id,
                                       label: p.label ?? "",
                                       startDate: p.start_date,
                                       endDate: p.end_date,
+                                      excludedDates: getRoutineExcludedDates(p),
                                       midReviewStartDate:
                                         p.mid_review_start_date ?? "",
                                       midReviewEndDate:
@@ -1186,8 +1420,8 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
                                       finalReviewEndDate:
                                         p.final_review_end_date ?? "",
                                       isActive: p.is_active,
-                                    })
-                                  }
+                                    });
+                                  }}
                                 >
                                   수정
                                 </Button>
@@ -1910,6 +2144,35 @@ export default function AdminPageClient({ initial }: { initial: Initial }) {
           </Stack>
         </Container>
       </Box>
+      <Dialog
+        open={periodSaveResult !== null}
+        onClose={() => setPeriodSaveResult(null)}
+        aria-labelledby="period-save-result-title"
+        aria-describedby="period-save-result-description"
+        fullWidth
+        maxWidth="xs"
+      >
+        <DialogTitle id="period-save-result-title">
+          {periodSaveResult?.title}
+        </DialogTitle>
+        <DialogContent>
+          <DialogContentText
+            id="period-save-result-description"
+            sx={{ whiteSpace: "pre-line" }}
+          >
+            {periodSaveResult?.message}
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button
+            variant="contained"
+            autoFocus
+            onClick={() => setPeriodSaveResult(null)}
+          >
+            확인
+          </Button>
+        </DialogActions>
+      </Dialog>
     </ThemeProvider>
   );
 }

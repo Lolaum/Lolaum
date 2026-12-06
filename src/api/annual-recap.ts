@@ -56,7 +56,7 @@ export async function getAnnualRecap(): Promise<{
       ? await readAll((from, to) =>
           db
             .from("challenge_periods")
-            .select("id,label,start_date,end_date")
+            .select("id,label,start_date,end_date,excluded_dates")
             .in("id", periodIds)
             .lte("start_date", "2026-12-31")
             .gte("start_date", RECAP_START_DATE)

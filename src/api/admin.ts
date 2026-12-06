@@ -7,10 +7,14 @@ import { logAdminError } from "@/lib/admin-error-log";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getEffectiveStart } from "@/lib/current-challenge";
 import { declarationQuestions } from "@/lib/declarationQuestions";
-import { getKoreaTodayWithinRange } from "@/lib/korea-date";
-import { calculatePenaltyAccounting } from "@/lib/progress-accounting";
+import { formatKoreaDateKey, isValidDateKey } from "@/lib/korea-date";
+import {
+  calculateDonationSettlement,
+  groupProgressRecords,
+} from "@/lib/donation-settlement";
+import { groupSubmissionsByChallenge } from "@/lib/submission-windows";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import { getCurrentUser } from "@/lib/supabase/server";
-import { calculateWeeklyRoutineProgress } from "@/lib/weekly-routine-progress";
 import type { RoutineType } from "@/types/routines/declaration";
 import {
   ROUTINE_TYPE_LABEL,
@@ -68,10 +72,16 @@ export interface AdminExportRow {
   [key: string]: string | number | boolean | null;
 }
 
-export interface AdminDonationExportRow extends AdminExportRow {
+export interface AdminDonationExportRow
+  extends AdminExportRow, ReturnType<typeof calculateDonationSettlement> {
   periodId: string;
+  periodLabel: string;
+  periodStart: string;
+  periodEnd: string;
+  effectiveStart: string;
+  challengeId: string;
+  userId: string;
   name: string;
-  penaltyAmount: number;
 }
 
 export interface AdminDeclarationExportRow extends AdminExportRow {
@@ -224,22 +234,6 @@ export async function adminSignup(input: {
   return { success: true };
 }
 
-async function fetchDeclarations(admin: ReturnType<typeof createAdminClient>) {
-  const rows: Database["public"]["Tables"]["declarations"]["Row"][] = [];
-  const pageSize = 1000;
-  for (let offset = 0; ; offset += pageSize) {
-    const { data, error } = await admin
-      .from("declarations")
-      .select("*")
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .range(offset, offset + pageSize - 1);
-    if (error) return { data: null, error };
-    rows.push(...(data ?? []));
-    if (!data || data.length < pageSize) return { data: rows, error: null };
-  }
-}
-
 export async function getAdminDashboardData(): Promise<{
   data?: AdminDashboardData;
   error?: string;
@@ -260,36 +254,63 @@ export async function getAdminDashboardData(): Promise<{
     finalReviewsRes,
     declarationsRes,
   ] = await Promise.all([
-    admin
-      .from("challenge_periods")
-      .select("*")
-      .order("start_date", { ascending: false }),
-    admin
-      .from("profiles")
-      .select("*")
-      .order("created_at", { ascending: false }),
-    admin
-      .from("challenge_registrations")
-      .select(
-        "id, user_id, challenge_id, routine_type, routine_start_time, routine_end_time",
-      ),
-    admin
-      .from("challenges")
-      .select("id, user_id, period_id, created_at, reset_at"),
-    admin
-      .from("ritual_records")
-      .select(
-        "id, user_id, challenge_id, routine_type, record_date, record_data, updated_at",
-      ),
-    admin
-      .from("mid_reviews")
-      .select("*")
-      .order("created_at", { ascending: false }),
-    admin
-      .from("final_reviews")
-      .select("*")
-      .order("created_at", { ascending: false }),
-    fetchDeclarations(admin),
+    fetchAllRows(
+      admin
+        .from("challenge_periods")
+        .select("*")
+        .order("start_date", { ascending: false })
+        .order("id"),
+    ),
+    fetchAllRows(
+      admin
+        .from("profiles")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id"),
+    ),
+    fetchAllRows(
+      admin
+        .from("challenge_registrations")
+        .select(
+          "id, user_id, challenge_id, routine_type, routine_start_time, routine_end_time",
+        )
+        .order("id"),
+    ),
+    fetchAllRows(
+      admin
+        .from("challenges")
+        .select("id, user_id, period_id, created_at, reset_at")
+        .order("id"),
+    ),
+    fetchAllRows(
+      admin
+        .from("ritual_records")
+        .select(
+          "id, user_id, challenge_id, routine_type, record_date, record_data, updated_at",
+        )
+        .order("id"),
+    ),
+    fetchAllRows(
+      admin
+        .from("mid_reviews")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id"),
+    ),
+    fetchAllRows(
+      admin
+        .from("final_reviews")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id"),
+    ),
+    fetchAllRows(
+      admin
+        .from("declarations")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: false }),
+    ),
   ]);
 
   if (periodsRes.error) {
@@ -493,23 +514,17 @@ export async function getAdminDashboardData(): Promise<{
     );
   }
 
-  const userRecordTypesByDatePeriod = new Map<
-    string,
-    Map<string, Set<string>>
-  >();
-  for (const record of recordsRes.data ?? []) {
-    if (isExcludedFromProgress(record.record_data)) continue;
-
-    const challenge = challengeById.get(record.challenge_id);
-    if (!challenge) continue;
-    const key = `${challenge.period_id}:${record.user_id}`;
-    const dateMap =
-      userRecordTypesByDatePeriod.get(key) ?? new Map<string, Set<string>>();
-    const types = dateMap.get(record.record_date) ?? new Set<string>();
-    types.add(record.routine_type);
-    dateMap.set(record.record_date, types);
-    userRecordTypesByDatePeriod.set(key, dateMap);
-  }
+  const recordTypesByChallenge = groupProgressRecords(recordsRes.data ?? []);
+  const declarationsByChallenge = groupSubmissionsByChallenge(
+    declarationsRes.data ?? [],
+  );
+  const midReviewsByChallenge = groupSubmissionsByChallenge(
+    midReviewsRes.data ?? [],
+  );
+  const finalReviewsByChallenge = groupSubmissionsByChallenge(
+    finalReviewsRes.data ?? [],
+  );
+  const today = formatKoreaDateKey();
 
   const donationExportRows: AdminDonationExportRow[] = [];
   for (const period of periods) {
@@ -524,24 +539,26 @@ export async function getAdminDashboardData(): Promise<{
         period.start_date,
         challenge.reset_at,
       );
-      const rangeEnd = getKoreaTodayWithinRange(period.end_date);
-      const progress = calculateWeeklyRoutineProgress({
-        dateMap:
-          userRecordTypesByDatePeriod.get(
-            `${period.id}:${challenge.user_id}`,
-          ) ?? new Map(),
+      const settlement = calculateDonationSettlement({
+        dateMap: recordTypesByChallenge.get(challenge.id) ?? new Map(),
         registeredTypes,
         rangeStart: effectiveStart,
-        rangeEnd,
+        period,
+        declarations: declarationsByChallenge.get(challenge.id) ?? [],
+        midReviews: midReviewsByChallenge.get(challenge.id) ?? [],
+        finalReviews: finalReviewsByChallenge.get(challenge.id) ?? [],
+        today,
       });
-      const { penaltyAmount } = calculatePenaltyAccounting(
-        progress.weekdayMissed,
-        0,
-      );
       donationExportRows.push({
+        ...settlement,
         name: profile?.name ?? "",
-        penaltyAmount,
         periodId: period.id,
+        periodLabel: periodLabel(period.id),
+        periodStart: period.start_date,
+        periodEnd: period.end_date,
+        effectiveStart,
+        challengeId: challenge.id,
+        userId: challenge.user_id,
       });
     }
   }
@@ -563,7 +580,9 @@ export async function getAdminDashboardData(): Promise<{
     );
     const routineLabel = ROUTINE_TYPE_LABEL[declaration.routine_type];
     const questions = declarationQuestions[routineLabel as RoutineType] ?? [];
-    const answers = Array.isArray(declaration.answers) ? declaration.answers : [];
+    const answers = Array.isArray(declaration.answers)
+      ? declaration.answers
+      : [];
     const certMethodIndex = answers.findIndex(
       (item) =>
         item !== null &&
@@ -695,6 +714,7 @@ export async function upsertChallengePeriod(input: {
   label: string;
   startDate: string;
   endDate: string;
+  excludedDates?: string[];
   midReviewStartDate?: string;
   midReviewEndDate?: string;
   finalReviewStartDate?: string;
@@ -705,8 +725,30 @@ export async function upsertChallengePeriod(input: {
   if (!user) return { error: error ?? "관리자 권한이 없습니다." };
   if (!input.startDate || !input.endDate)
     return { error: "기간을 입력해주세요." };
+  if (!isValidDateKey(input.startDate) || !isValidDateKey(input.endDate))
+    return { error: "올바른 시작일과 종료일을 입력해주세요." };
   if (input.startDate > input.endDate)
     return { error: "시작일은 종료일보다 빠르거나 같아야 합니다." };
+  if (
+    input.excludedDates !== undefined &&
+    (!Array.isArray(input.excludedDates) ||
+      input.excludedDates.some((date) => !isValidDateKey(date)))
+  ) {
+    return { error: "인증 제외 날짜를 올바른 날짜 형식으로 입력해주세요." };
+  }
+  const excludedDates =
+    input.excludedDates === undefined
+      ? undefined
+      : [...new Set(input.excludedDates)].sort();
+  if (
+    excludedDates?.some(
+      (date) => date < input.startDate || date > input.endDate,
+    )
+  ) {
+    return {
+      error: "인증 제외 날짜는 리추얼 시작일과 종료일 사이여야 합니다.",
+    };
+  }
   if (Boolean(input.midReviewStartDate) !== Boolean(input.midReviewEndDate)) {
     return { error: "중간회고 노출 시작일과 종료일을 모두 입력해주세요." };
   }
@@ -735,6 +777,22 @@ export async function upsertChallengePeriod(input: {
   }
 
   const admin = createAdminClient();
+  // Check migration readiness before changing the currently active period.
+  if (excludedDates !== undefined) {
+    const schema = await admin
+      .from("challenge_periods")
+      .select("excluded_dates")
+      .limit(0);
+    if (schema.error) {
+      if (schema.error.code === "42703" || schema.error.code === "PGRST204") {
+        return {
+          error:
+            "인증 제외 날짜 저장을 위한 데이터베이스 업데이트가 필요합니다.",
+        };
+      }
+      return { error: schema.error.message };
+    }
+  }
   if (input.isActive) {
     const inactive = await admin
       .from("challenge_periods")
@@ -748,6 +806,7 @@ export async function upsertChallengePeriod(input: {
     start_date: input.startDate,
     end_date: input.endDate,
     is_active: input.isActive,
+    ...(excludedDates !== undefined ? { excluded_dates: excludedDates } : {}),
   };
   const reviewWindowPayload = {
     mid_review_start_date: input.midReviewStartDate || null,
@@ -770,6 +829,7 @@ export async function upsertChallengePeriod(input: {
   revalidatePath("/home");
   revalidatePath("/ritual");
   revalidatePath("/progress");
+  revalidatePath("/recap/2026");
   return { success: true };
 }
 

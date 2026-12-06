@@ -1020,3 +1020,20 @@ test("unauthenticated calls never read the database, and database failures do no
   assert.ok(result.error);
   assert.ok(!result.error.includes("private database error"));
 });
+
+test('period-specific exclusions reduce recap targets and completed-week requirements', () => {
+  const configured = { ...period('may', '2026-05-04', '2026-05-08'), excluded_dates: ['2026-05-08'] };
+  const data = source({
+    periods: [configured], challenges: [challenge('may')], registrations: [registration('may')],
+    records: ['2026-05-04', '2026-05-05', '2026-05-06', '2026-05-07'].map((day, i) => record(String(i), day)),
+    declarations: [declaration()], midReviews: [mid()], finalReviews: [final()],
+  });
+  const result = buildAnnualRecap(data);
+  assert.equal(result.achievement.periods[0].rate, 100);
+  assert.equal(result.achievement.perfectCount, 1);
+  assert.equal(result.achievement.completeWeeks, 1);
+  configured.excluded_dates = [];
+  const required = buildAnnualRecap(data);
+  assert.equal(required.achievement.periods[0].rate, 88);
+  assert.equal(required.achievement.completeWeeks, 0);
+});

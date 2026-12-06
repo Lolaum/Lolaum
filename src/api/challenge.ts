@@ -21,6 +21,7 @@ export async function getCurrentPeriod(): Promise<{
     id: string;
     start_date: string;
     end_date: string;
+    excluded_dates: string[];
     label: string | null;
   } | null;
   error?: string;
@@ -46,6 +47,7 @@ export async function getCurrentRoutineGoalDays(): Promise<{
     totalRoutineDays: countRoutineDaysInDateKeyRange(
       effectiveStart,
       period.end_date,
+      period.excluded_dates,
     ),
     error: challengeError,
   };

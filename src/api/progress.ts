@@ -4,9 +4,13 @@ import { logAdminError } from "@/lib/admin-error-log";
 import { getCurrentUser } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { getActivePeriod, getEffectiveStart } from "@/lib/current-challenge";
-import { isAllRoutinesCovered } from "@/lib/declarations";
-import { calculatePenaltyAccounting } from "@/lib/progress-accounting";
-import { calculateWeeklyRoutineProgress } from "@/lib/weekly-routine-progress";
+import { groupSubmissionsByChallenge } from "@/lib/submission-windows";
+import {
+  BONUS_SLOTS,
+  calculateDonationSettlement,
+  groupProgressRecords,
+} from "@/lib/donation-settlement";
+import { fetchAllRows } from "@/lib/fetch-all-rows";
 import {
   getEngagementPointSummariesByUser,
   type EngagementPointHistoryEntry,
@@ -14,9 +18,12 @@ import {
 import {
   countRoutineDaysInDateKeyRange,
   getKoreaTodayWithinRange,
+  formatKoreaDateKey,
 } from "@/lib/korea-date";
 
-export interface ChallengerProgress {
+export interface ChallengerProgress extends ReturnType<
+  typeof calculateDonationSettlement
+> {
   userId: string;
   name: string;
   avatarUrl: string | null;
@@ -24,9 +31,9 @@ export interface ChallengerProgress {
   points: number;
   completedDays: number; // 인증 완료 횟수
   totalAchieved: number; // 달성 합계
-  totalDays: number; // 유저별 만점 일수 (effectiveStart 기준 평일 수 + 3 보너스)
+  totalDays: number; // 유저별 만점 (평일 목표 + 선언/중간회고/최종회고 각 1회)
   penaltyAmount: number; // 기부금 (원)
-  happyChanceUsed: boolean; // 행복찬스 사용됨 (평일 1회 이상 미완료)
+  happyChanceUsed: boolean; // 인증·선언·회고 실패 전체에서 1회 면제
   hasDeclaration: boolean;
   hasMidReview: boolean;
   hasFinalReview: boolean;
@@ -36,6 +43,14 @@ export interface ChallengerProgress {
 }
 
 export interface ProgressPageData {
+  periodId: string;
+  periodLabel: string;
+  periods: {
+    id: string;
+    label: string | null;
+    start_date: string;
+    end_date: string;
+  }[];
   me: ChallengerProgress | null;
   challengers: ChallengerProgress[];
   pointMembers: ChallengerProgress[];
@@ -46,22 +61,8 @@ export interface ProgressPageData {
   today: string;
 }
 
-const BONUS_SLOTS = 3; // 선언/중간회고/최종회고
-
-/**
- * 진행표 페이지용: 모든 챌린저의 진행률 데이터를 가져온다.
- *
- * 진행률 계산 규칙:
- * - 집계 범위: max(period.start_date, challenge.reset_at) ~ min(오늘, 기간 종료일)
- *   · reset_at 없음 → 기간 시작일부터 (늦게 등록해도 빠진 날 카운트)
- *   · reset_at 있음 → 그 날짜부터 (유저가 명시적으로 "다시 시작" 한 경우)
- * - 같은 월-일 주간 안에서는 리추얼별 인증 횟수를 합산해 완료일을 계산
- *   · 예: 5개 신청, 월 1/2/3 + 화 4/5 + 수 1/2/3/4/5 → 2일 달성
- * - 미완료 평일 최초 1회 → 행복찬스 (면제)
- * - 미완료 평일 2회째부터 → 기부금 1,000원씩 누적
- * - 미완료 평일 수는 같은 주의 합산 완료일을 반영한 뒤 계산
- */
-export async function getProgressPageData(): Promise<{
+/** Progress and historical settlement share the same calculator as admin exports. */
+export async function getProgressPageData(periodId?: string): Promise<{
   data?: ProgressPageData;
   error?: string;
 }> {
@@ -75,24 +76,56 @@ export async function getProgressPageData(): Promise<{
     // 진행표는 모든 챌린저의 데이터를 보여주므로 admin 클라이언트 사용
     const admin = createAdminClient();
 
-    const { period, error: periodError } = await getActivePeriod();
+    const periodsRes = await fetchAllRows(
+      admin
+        .from("challenge_periods")
+        .select(
+          "id, label, start_date, end_date, excluded_dates, mid_review_start_date, mid_review_end_date, final_review_start_date, final_review_end_date",
+        )
+        .order("start_date", { ascending: false })
+        .order("id"),
+    );
+    if (periodsRes.error) return { error: periodsRes.error.message };
+    const periods = periodsRes.data ?? [];
+    const today = formatKoreaDateKey();
+    const { period: selectedPeriod, error: periodError } = periodId
+      ? {
+          period: periods.find((item) => item.id === periodId),
+          error: "선택한 리추얼 기간을 찾을 수 없습니다.",
+        }
+      : await getActivePeriod();
+    // Keep historical settlement reachable between active challenge periods.
+    const period =
+      selectedPeriod ??
+      (!periodId && periodError === "활성 챌린지 기간이 없습니다."
+        ? (periods.find((item) => item.start_date <= today) ?? periods[0])
+        : null);
     if (!period) {
       return { error: periodError ?? "활성 챌린지 기간이 없습니다." };
     }
+    const periodMetadata = {
+      periodId: period.id,
+      periodLabel: period.label || `${period.start_date} ~ ${period.end_date}`,
+      periods,
+    };
 
     const periodTotalRoutineDays = countRoutineDaysInDateKeyRange(
       period.start_date,
       period.end_date,
+      period.excluded_dates,
     );
     const periodTotalDaysWithBonus = periodTotalRoutineDays + BONUS_SLOTS;
 
     // 1. 활성 기간의 모든 챌린지 + 프로필
-    const { data: challenges, error: cError } = await admin
-      .from("challenges")
-      .select(
-        "id, user_id, reset_at, profiles!inner(id, name, avatar_url, emoji)",
-      )
-      .eq("period_id", period.id);
+    const { data: challenges, error: cError } = await fetchAllRows(
+      admin
+        .from("challenges")
+        .select(
+          "id, user_id, reset_at, profiles!inner(id, name, avatar_url, emoji)",
+        )
+        .eq("period_id", period.id)
+        .order("id"),
+    );
 
     if (cError) {
       await logAdminError("api.progress.challenges.fetch", cError.message, {
@@ -104,6 +137,7 @@ export async function getProgressPageData(): Promise<{
     if (!challenges || challenges.length === 0) {
       return {
         data: {
+          ...periodMetadata,
           me: null,
           challengers: [],
           pointMembers: [],
@@ -147,28 +181,45 @@ export async function getProgressPageData(): Promise<{
       finalRevRes,
       pointSummariesByUser,
     ] = await Promise.all([
-      admin
-        .from("challenge_registrations")
-        .select("user_id, challenge_id, routine_type")
-        .in("challenge_id", challengeIds),
-      admin
-        .from("ritual_records")
-        .select("user_id, challenge_id, routine_type, record_date, record_data")
-        .in("challenge_id", challengeIds)
-        .gte("record_date", period.start_date)
-        .lte("record_date", period.end_date),
-      admin
-        .from("declarations")
-        .select("user_id, routine_type, challenge_id")
-        .in("challenge_id", challengeIds),
-      admin
-        .from("mid_reviews")
-        .select("user_id, challenge_id")
-        .in("challenge_id", challengeIds),
-      admin
-        .from("final_reviews")
-        .select("user_id, challenge_id")
-        .in("challenge_id", challengeIds),
+      fetchAllRows(
+        admin
+          .from("challenge_registrations")
+          .select("user_id, challenge_id, routine_type")
+          .in("challenge_id", challengeIds)
+          .order("id"),
+      ),
+      fetchAllRows(
+        admin
+          .from("ritual_records")
+          .select(
+            "user_id, challenge_id, routine_type, record_date, record_data",
+          )
+          .in("challenge_id", challengeIds)
+          .gte("record_date", period.start_date)
+          .lte("record_date", period.end_date)
+          .order("id"),
+      ),
+      fetchAllRows(
+        admin
+          .from("declarations")
+          .select("user_id, routine_type, challenge_id, created_at")
+          .in("challenge_id", challengeIds)
+          .order("id"),
+      ),
+      fetchAllRows(
+        admin
+          .from("mid_reviews")
+          .select("user_id, challenge_id, created_at")
+          .in("challenge_id", challengeIds)
+          .order("id"),
+      ),
+      fetchAllRows(
+        admin
+          .from("final_reviews")
+          .select("user_id, challenge_id, created_at")
+          .in("challenge_id", challengeIds)
+          .order("id"),
+      ),
       pointSummariesByUserPromise,
     ]);
 
@@ -233,143 +284,59 @@ export async function getProgressPageData(): Promise<{
       return { error: finalRevRes.error.message };
     }
 
-    // 3. 유저별 등록 리추얼 타입 세트 (선언 보너스가 "등록한 모든 리추얼에 작성"인지 검사하려면 routine_type 필요)
-    const userRegisteredTypes = new Map<string, Set<string>>();
-    for (const r of regRes.data ?? []) {
-      if (!userRegisteredTypes.has(r.user_id))
-        userRegisteredTypes.set(r.user_id, new Set());
-      userRegisteredTypes.get(r.user_id)!.add(r.routine_type);
+    const registeredTypesByChallenge = new Map<string, Set<string>>();
+    const registeredUserIds = new Set<string>();
+    for (const registration of regRes.data ?? []) {
+      const types =
+        registeredTypesByChallenge.get(registration.challenge_id) ??
+        new Set<string>();
+      types.add(registration.routine_type);
+      registeredTypesByChallenge.set(registration.challenge_id, types);
+      registeredUserIds.add(registration.user_id);
     }
-    const registeredUserIds = new Set(
-      Array.from(userRegisteredTypes.entries())
-        .filter(([, types]) => types.size > 0)
-        .map(([userId]) => userId),
+    const declarationsByChallenge = groupSubmissionsByChallenge(
+      declRes.data ?? [],
     );
-
-    // 3-1. 유저별 선언 행 (routine_type 단위) — isAllRoutinesCovered가 행 배열을 받음
-    const userDeclarationRows = new Map<string, { routine_type: string }[]>();
-    for (const r of declRes.data ?? []) {
-      if (!userDeclarationRows.has(r.user_id))
-        userDeclarationRows.set(r.user_id, []);
-      userDeclarationRows
-        .get(r.user_id)!
-        .push({ routine_type: r.routine_type });
-    }
-    const userMidReviewed = new Set<string>();
-    for (const r of midRevRes.data ?? []) {
-      userMidReviewed.add(r.user_id);
-    }
-    const userFinalReviewed = new Set<string>();
-    for (const r of finalRevRes.data ?? []) {
-      userFinalReviewed.add(r.user_id);
-    }
-
-    // 4. 유저별 날짜별 인증 리추얼 타입 세트
-    //    주간 단위로 각 리추얼의 완료 횟수를 계산하기 위한 원본 맵이다.
-    const userRecordTypesByDate = new Map<string, Map<string, Set<string>>>();
-    for (const r of recordsRes.data ?? []) {
-      if (isExcludedFromProgress(r.record_data)) continue;
-
-      if (!userRecordTypesByDate.has(r.user_id)) {
-        userRecordTypesByDate.set(r.user_id, new Map());
-      }
-      const dateMap = userRecordTypesByDate.get(r.user_id)!;
-      if (!dateMap.has(r.record_date)) {
-        dateMap.set(r.record_date, new Set());
-      }
-      dateMap.get(r.record_date)!.add(r.routine_type);
-    }
-
-    // 5. 집계 범위 끝 = min(오늘, period.end_date)
-    //    rangeStart 는 유저별 reset_at 여부에 따라 달라지므로 6번 루프에서 결정.
+    const midReviewsByChallenge = groupSubmissionsByChallenge(
+      midRevRes.data ?? [],
+    );
+    const finalReviewsByChallenge = groupSubmissionsByChallenge(
+      finalRevRes.data ?? [],
+    );
+    const recordTypesByChallenge = groupProgressRecords(recordsRes.data ?? []);
     const rangeEnd = getKoreaTodayWithinRange(period.end_date);
 
-    // 6. 유저별 진행률 계산
     const allChallengers: ChallengerProgress[] = rows.map((r) => {
       const registeredTypes =
-        userRegisteredTypes.get(r.user_id) ?? new Set<string>();
-
-      // 유저별 집계 시작일: reset_at 이 있으면 그 날짜, 없으면 period.start_date
+        registeredTypesByChallenge.get(r.id) ?? new Set<string>();
       const effectiveStart = getEffectiveStart(period.start_date, r.reset_at);
-      const rangeStart = effectiveStart;
-      const totalDays =
-        countRoutineDaysInDateKeyRange(effectiveStart, period.end_date) +
-        BONUS_SLOTS;
-      const dailyCompletedRoutineCounts = Object.fromEntries(
-        Array.from(
-          userRecordTypesByDate.get(r.user_id)?.entries() ?? [],
-          ([date, routineTypes]) => [date, routineTypes.size],
-        ),
-      );
-
-      // 리추얼 등록이 없으면 미완료/벌금 없음
-      if (registeredTypes.size === 0) {
-        return {
-          userId: r.user_id,
-          name: r.profiles.name,
-          avatarUrl: r.profiles.avatar_url,
-          emoji: r.profiles.emoji,
-          points: pointSummariesByUser.get(r.user_id)?.points ?? 0,
-          completedDays: 0,
-          totalAchieved: 0,
-          totalDays,
-          penaltyAmount: 0,
-          happyChanceUsed: false,
-          hasDeclaration: false,
-          hasMidReview: false,
-          hasFinalReview: false,
-          effectiveStart,
-          registeredRoutineCount: 0,
-          dailyCompletedRoutineCounts,
-        };
-      }
-
-      const { completedDays, weekdayMissed } = calculateWeeklyRoutineProgress({
-        dateMap: userRecordTypesByDate.get(r.user_id) ?? new Map(),
+      const dateMap =
+        recordTypesByChallenge.get(r.id) ?? new Map<string, Set<string>>();
+      const settlement = calculateDonationSettlement({
+        dateMap,
         registeredTypes,
-        rangeStart,
-        rangeEnd,
+        rangeStart: effectiveStart,
+        period,
+        declarations: declarationsByChallenge.get(r.id) ?? [],
+        midReviews: midReviewsByChallenge.get(r.id) ?? [],
+        finalReviews: finalReviewsByChallenge.get(r.id) ?? [],
+        today,
       });
-
-      // 선언 보너스: 등록한 모든 리추얼에 대해 작성해야 +1 (ritual-stats.ts와 동일 로직 재사용)
-      const hasDeclaration = isAllRoutinesCovered(
-        registeredTypes,
-        userDeclarationRows.get(r.user_id),
+      const dailyCompletedRoutineCounts = Object.fromEntries(
+        [...dateMap]
+          .filter(([date]) => date >= effectiveStart && date <= rangeEnd)
+          .map(([date, types]) => [
+            date,
+            [...registeredTypes].filter((type) => types.has(type)).length,
+          ]),
       );
-      // 중간 회고 보너스: 유저당 1개라도 작성했으면 +1
-      const hasMidReview = userMidReviewed.has(r.user_id);
-      // 최종 회고 보너스: 유저당 1개라도 작성했으면 +1
-      const hasFinalReview = userFinalReviewed.has(r.user_id);
-
-      const totalAchieved =
-        completedDays +
-        (hasDeclaration ? 1 : 0) +
-        (hasMidReview ? 1 : 0) +
-        (hasFinalReview ? 1 : 0);
-
-      // 기부금 계산:
-      // - 미완료 평일의 1회차는 행복찬스로 면제
-      // - 2회차부터 1,000원씩
-      // - 같은 주의 부분 인증 합산을 반영한 뒤 남은 미완료만 계산
-      const { happyChanceUsed, penaltyAmount } = calculatePenaltyAccounting(
-        weekdayMissed,
-        0,
-      );
-
       return {
+        ...settlement,
         userId: r.user_id,
         name: r.profiles.name,
         avatarUrl: r.profiles.avatar_url,
         emoji: r.profiles.emoji,
         points: pointSummariesByUser.get(r.user_id)?.points ?? 0,
-        completedDays,
-        totalAchieved,
-        totalDays,
-        penaltyAmount,
-        happyChanceUsed,
-        hasDeclaration,
-        hasMidReview,
-        hasFinalReview,
         effectiveStart,
         registeredRoutineCount: registeredTypes.size,
         dailyCompletedRoutineCounts,
@@ -386,6 +353,7 @@ export async function getProgressPageData(): Promise<{
 
     return {
       data: {
+        ...periodMetadata,
         me,
         challengers,
         pointMembers: allChallengers,
@@ -408,16 +376,4 @@ export async function getProgressPageData(): Promise<{
     });
     return { error: "진행표 조회 중 오류가 발생했습니다." };
   }
-}
-
-function isExcludedFromProgress(recordData: unknown): boolean {
-  if (
-    !recordData ||
-    typeof recordData !== "object" ||
-    Array.isArray(recordData)
-  ) {
-    return false;
-  }
-
-  return (recordData as Record<string, unknown>).progressExcluded === true;
 }

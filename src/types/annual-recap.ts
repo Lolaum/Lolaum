@@ -18,7 +18,7 @@ export interface AnnualRecapSource {
   asOf: string;
   periods: Pick<
     Database["public"]["Tables"]["challenge_periods"]["Row"],
-    "id" | "label" | "start_date" | "end_date"
+    "id" | "label" | "start_date" | "end_date" | "excluded_dates"
   >[];
   challenges: Pick<Challenge, "id" | "user_id" | "period_id" | "reset_at">[];
   registrations: Pick<

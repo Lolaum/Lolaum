@@ -2,6 +2,8 @@
 
 import { createClient, getCurrentUser } from "@/lib/supabase/server";
 import { createAdminClient } from "@/lib/supabase/admin";
+import { formatKoreaDateKey } from "@/lib/korea-date";
+import { getSubmissionWindows } from "@/lib/submission-windows";
 import {
   getCurrentChallengeId,
   getActivePeriod,
@@ -20,7 +22,11 @@ interface MidReviewRow {
   keep_doing: string;
   will_change: string;
   created_at: string;
-  profiles: { name: string; emoji: string | null; avatar_url: string | null } | null;
+  profiles: {
+    name: string;
+    emoji: string | null;
+    avatar_url: string | null;
+  } | null;
 }
 
 function toMidReview(row: MidReviewRow): MidReview {
@@ -106,7 +112,8 @@ export async function getChallengerMidReviews(): Promise<{
     if (!user) return { error: "인증이 필요합니다." };
 
     const challengeIds = await getCurrentPeriodChallengeIds();
-    if (challengeIds.length === 0) return { error: "챌린지를 찾을 수 없습니다." };
+    if (challengeIds.length === 0)
+      return { error: "챌린지를 찾을 수 없습니다." };
 
     const admin = createAdminClient();
     const { data, error } = await admin
@@ -135,7 +142,8 @@ export async function getAllMidReviews(): Promise<{
     if (!user) return { error: "인증이 필요합니다." };
 
     const challengeIds = await getCurrentPeriodChallengeIds();
-    if (challengeIds.length === 0) return { error: "챌린지를 찾을 수 없습니다." };
+    if (challengeIds.length === 0)
+      return { error: "챌린지를 찾을 수 없습니다." };
 
     const admin = createAdminClient();
     const { data, error } = await admin
@@ -192,11 +200,17 @@ export async function createMidReview(input: {
   willChange: string;
 }): Promise<{ error?: string }> {
   try {
-    const [{ challengeId, error: cError }, user] = await Promise.all([
-      getCurrentChallengeId(),
-      getCurrentUser(),
-    ]);
+    const user = await getCurrentUser();
     if (!user) return { error: "인증이 필요합니다." };
+    const { period, error: periodError } = await getActivePeriod();
+    if (!period)
+      return { error: periodError ?? "활성 챌린지 기간이 없습니다." };
+    const window = getSubmissionWindows(period).midReview;
+    const today = formatKoreaDateKey();
+    // Admin may allow the review after routine certifications have ended.
+    const { challengeId, error: cError } = await getCurrentChallengeId({
+      allowEnded: today >= window.startDate && today <= window.endDate,
+    });
     if (!challengeId) return { error: cError ?? "챌린지를 찾을 수 없습니다." };
 
     const supabase = await createClient();
@@ -249,11 +263,13 @@ export async function updateMidReview(
     if (input.goodConditions !== undefined)
       patch.good_conditions = input.goodConditions;
     if (input.goodConditionDetails !== undefined)
-      patch.good_condition_details = input.goodConditionDetails as unknown as Json;
+      patch.good_condition_details =
+        input.goodConditionDetails as unknown as Json;
     if (input.hardConditions !== undefined)
       patch.hard_conditions = input.hardConditions;
     if (input.hardConditionDetails !== undefined)
-      patch.hard_condition_details = input.hardConditionDetails as unknown as Json;
+      patch.hard_condition_details =
+        input.hardConditionDetails as unknown as Json;
     if (input.whyStarted !== undefined) patch.why_started = input.whyStarted;
     if (input.keepDoing !== undefined) patch.keep_doing = input.keepDoing;
     if (input.willChange !== undefined) patch.will_change = input.willChange;
@@ -274,9 +290,7 @@ export async function updateMidReview(
 }
 
 /** 중간 회고 삭제 */
-export async function deleteMidReview(
-  id: string,
-): Promise<{ error?: string }> {
+export async function deleteMidReview(id: string): Promise<{ error?: string }> {
   try {
     const user = await getCurrentUser();
     if (!user) return { error: "인증이 필요합니다." };

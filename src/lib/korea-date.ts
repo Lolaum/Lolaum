@@ -34,14 +34,38 @@ export function getDateKeyDayOfWeek(dateKey: string): number {
   return parseDateKey(dateKey).getUTCDay();
 }
 
-/** 2026년 추석 휴무일은 필수 인증일에서 제외하되, 인증하면 보충으로 인정합니다. */
-export function isExcludedRoutineDate(dateKey: string): boolean {
-  return dateKey === "2026-09-24" || dateKey === "2026-09-25";
+/** Only used for legacy period data without an excluded_dates field. */
+const LEGACY_EXCLUDED_DATES = ["2026-09-24", "2026-09-25"];
+
+export function isValidDateKey(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value))
+    return false;
+  const date = new Date(`${value}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && formatDateKeyUTC(date) === value;
+}
+
+export function getRoutineExcludedDates(period: {
+  start_date: string;
+  end_date: string;
+  excluded_dates?: string[];
+}): string[] {
+  return [...new Set(period.excluded_dates ?? LEGACY_EXCLUDED_DATES)]
+    .filter((date) => date >= period.start_date && date <= period.end_date)
+    .sort();
+}
+
+/** Excluded days are optional makeup days, with no required certification. */
+export function isExcludedRoutineDate(
+  dateKey: string,
+  excludedDates: readonly string[] = LEGACY_EXCLUDED_DATES,
+): boolean {
+  return excludedDates.includes(dateKey);
 }
 
 export function countRoutineDaysInDateKeyRange(
   startDate: string,
   endDate: string,
+  excludedDates?: readonly string[],
 ): number {
   let count = 0;
   for (
@@ -50,7 +74,12 @@ export function countRoutineDaysInDateKeyRange(
     current = addDaysToDateKey(current, 1)
   ) {
     const dayOfWeek = getDateKeyDayOfWeek(current);
-    if (dayOfWeek !== 0 && dayOfWeek !== 6 && !isExcludedRoutineDate(current)) count++;
+    if (
+      dayOfWeek !== 0 &&
+      dayOfWeek !== 6 &&
+      !isExcludedRoutineDate(current, excludedDates)
+    )
+      count++;
   }
   return count;
 }

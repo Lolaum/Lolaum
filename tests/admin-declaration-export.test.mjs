@@ -61,9 +61,7 @@ function dashboard({ tables = fixtures(), user = { email: 'admin@example.test' }
     '@/lib/admin-error-log': { logAdminError: async (...args) => errors.push(args) },
     '@/lib/supabase/server': { getCurrentUser: async () => user },
     '@/lib/current-challenge': { getEffectiveStart: start => start },
-    '@/lib/korea-date': { getKoreaTodayWithinRange: end => end },
-    '@/lib/weekly-routine-progress': { calculateWeeklyRoutineProgress: () => ({ weekdayMissed: 0 }) },
-    '@/lib/progress-accounting': { calculatePenaltyAccounting: () => ({ penaltyAmount: 0 }) },
+    '@/lib/korea-date': { ...load('src/lib/korea-date.ts', {}), formatKoreaDateKey: date => date ? load('src/lib/korea-date.ts', {}).formatKoreaDateKey(date) : '2026-12-01' },
     '@/lib/supabase/admin': { createAdminClient: () => ({ from(table) {
       assert.ok(table in tables, `Unexpected table: ${table}`);
       let range;
@@ -140,7 +138,7 @@ test('declarations beyond the database page limit are exported', async () => {
   const app = dashboard({ tables });
   const { data } = await app.getAdminDashboardData();
   assert.equal(data.declarationExportRows.length, 1001);
-  assert.deepEqual(app.calls.filter(call => call.method === 'range').map(call => call.args), [[0, 999], [1000, 1999]]);
+  assert.deepEqual(app.calls.filter(call => call.table === 'declarations' && call.method === 'range').map(call => call.args), [[0, 999], [1000, 1999]]);
 });
 
 test('failed declaration pages report an error instead of exporting partial results', async () => {
@@ -255,5 +253,48 @@ test('empty declaration periods disable both downloads and existing donation exp
   app.select('다운로드 종류', 'donation');
   assert.equal(app.button('CSV 다운로드').props.disabled, false);
   app.button('CSV 다운로드').props.onClick();
-  assert.equal(await app.downloads[0].blob.text(), '닉네임,기부금\n"테스트 챌린저","0"');
+  const csv = await app.downloads[0].blob.text();
+  assert.equal(csv, '닉네임,기부금\n"테스트 챌린저","15000"');
+  assert.equal(data.donationExportRows[0].refundAmount, 0);
+});
+
+test('donation CSV and Excel keep their original format and use the selected period settlement', async () => {
+  const tables = fixtures();
+  Object.assign(tables.challenge_periods[0], { start_date: '2026-11-09', end_date: '2026-11-29' });
+  Object.assign(tables.challenge_periods[1], { start_date: '2026-10-05', end_date: '2026-10-25' });
+  const { addDaysToDateKey, getDateKeyDayOfWeek } = load('src/lib/korea-date.ts', {});
+  for (const [period, count, types] of [
+    [tables.challenge_periods[0], 8, ['morning', 'exercise']],
+    [tables.challenge_periods[1], 15, ['morning']],
+  ]) {
+    let completed = 0;
+    for (let day = period.start_date; day <= period.end_date && completed < count; day = addDaysToDateKey(day, 1)) {
+      if ([0, 6].includes(getDateKeyDayOfWeek(day))) continue;
+      completed++;
+      for (const routine_type of types) tables.ritual_records.push({
+        id: `${period.id}:${day}:${routine_type}`, user_id: 'user', challenge_id: `challenge-${period.id}`,
+        record_date: day, routine_type, record_data: {},
+      });
+    }
+  }
+  tables.mid_reviews.push({ id: 'mid', user_id: 'user', challenge_id: 'challenge-current', good_conditions: [], hard_conditions: [], created_at: '2026-11-18T00:00:00Z' });
+  const { data } = await dashboard({ tables }).getAdminDashboardData();
+  const app = adminPage(data);
+  app.button('CSV 다운로드').props.onClick();
+  app.button('Excel 다운로드').props.onClick();
+  assert.equal(await app.downloads[0].blob.text(), '닉네임,기부금\n"테스트 챌린저","7000"');
+  assert.equal(app.downloads[0].filename, 'lolaum-기부금-11월.csv');
+  const settlement = data.donationExportRows.find(row => row.periodId === 'current');
+  assert.equal(settlement.penaltyAmount, 7000);
+  assert.equal(settlement.totalAchieved, 10);
+  assert.equal(settlement.totalDays, 18);
+  const xml = worksheet(Buffer.from(await app.downloads[1].blob.arrayBuffer()));
+  assert.ok(xml.includes('7000'));
+  assert.ok(xml.includes('테스트 챌린저'));
+  assert.equal((xml.match(/<c /g) ?? []).length, 4);
+  app.select('리추얼 기간', 'past');
+  app.button('CSV 다운로드').props.onClick();
+  const past = await app.downloads[2].blob.text();
+  assert.equal(app.downloads[2].filename, 'lolaum-기부금-10월.csv');
+  assert.equal(past, '닉네임,기부금\n"테스트 챌린저","1000"');
 });

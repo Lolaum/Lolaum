@@ -428,8 +428,10 @@ export function buildAnnualRecap(source: AnnualRecapSource): AnnualRecap {
       rangeStart: start,
       rangeEnd: min(end, asOf),
       today: asOf,
+      excludedDates: period.excluded_dates,
     }).completedDays;
-    const target = countRoutineDaysInDateKeyRange(start, end) + 3;
+    const target =
+      countRoutineDaysInDateKeyRange(start, end, period.excluded_dates) + 3;
     const achieved =
       completed +
       Number(
@@ -471,7 +473,11 @@ export function buildAnnualRecap(source: AnnualRecapSource): AnnualRecap {
     ) {
       const weekStart = max(start, monday);
       const weekEnd = min(end, addDaysToDateKey(monday, 6));
-      const weekTarget = countRoutineDaysInDateKeyRange(weekStart, weekEnd);
+      const weekTarget = countRoutineDaysInDateKeyRange(
+        weekStart,
+        weekEnd,
+        period.excluded_dates,
+      );
       if (weekTarget === 0) continue;
       const done = calculateWeeklyRoutineProgress({
         dateMap,
@@ -479,6 +485,7 @@ export function buildAnnualRecap(source: AnnualRecapSource): AnnualRecap {
         rangeStart: weekStart,
         rangeEnd: min(weekEnd, asOf),
         today: asOf,
+        excludedDates: period.excluded_dates,
       }).completedDays;
       weeks.set(
         monday,

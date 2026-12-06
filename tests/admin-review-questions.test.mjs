@@ -66,8 +66,9 @@ function adminApi({ rows = [], user = { email: 'admin@example.test' }, databaseE
     '@/lib/current-challenge': {},
     '@/lib/declarationQuestions': {},
     '@/lib/korea-date': {},
-    '@/lib/progress-accounting': {},
-    '@/lib/weekly-routine-progress': {},
+    '@/lib/donation-settlement': {},
+    '@/lib/fetch-all-rows': {},
+    '@/lib/submission-windows': {},
     '@/types/supabase': {},
   };
   const { outputText } = ts.transpileModule(readFileSync('src/api/admin.ts', 'utf8'), {

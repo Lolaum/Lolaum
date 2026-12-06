@@ -71,11 +71,8 @@ test("progress and completion count mid and final review bonuses", () => {
     /\.from\("mid_reviews"\)[\s\S]*\.from\("final_reviews"\)/,
     "progress should fetch both mid and final review rows",
   );
-  assert.match(
-    progress,
-    /\(hasMidReview \? 1 : 0\)[\s\S]*\(hasFinalReview \? 1 : 0\)/,
-    "progress totalAchieved should include both review bonuses",
-  );
+  // Shared settlement amounts and bonus failures are behavior-tested in
+  // tests/donation-settlement.test.mjs.
   assert.match(
     ritualStats,
     /\.from\("mid_reviews"\)[\s\S]*\.from\("final_reviews"\)/,
@@ -120,36 +117,6 @@ test("progress pools same-week partial routine completions", () => {
   );
 });
 
-test("progress applies happy chance and donation after weekly pooled accounting", () => {
-  const progress = read("src/api/progress.ts");
-  const accounting = read("src/lib/progress-accounting.ts");
-
-  assert.match(
-    progress,
-    /같은 주의 부분 인증 합산을 반영한 뒤 남은 미완료만 계산/,
-    "progress should calculate misses after same-week partial routine pooling",
-  );
-  assert.match(
-    progress,
-    /calculatePenaltyAccounting\(\s*weekdayMissed,\s*0,\s*\)/,
-    "progress should calculate happy chance and donation after weekly makeups are already reflected",
-  );
-  assert.match(
-    accounting,
-    /const penaltyMisses = Math\.max\(0, missed - 1\)/,
-    "the first missed weekday should be the happy chance bucket",
-  );
-  assert.match(
-    accounting,
-    /const remainingMakeupsAfterPenalty = Math\.max\(0, makeups - penaltyMisses\)/,
-    "weekend makeups should clear donation buckets before the happy chance bucket",
-  );
-  assert.match(
-    accounting,
-    /happyChanceUsed: remainingMakeupsAfterPenalty === 0/,
-    "happy chance should be cancelled only after donation buckets are cleared",
-  );
-});
 
 test("progress denominator stays fixed to weekdays plus three bonus slots", () => {
   const progress = read("src/api/progress.ts");
